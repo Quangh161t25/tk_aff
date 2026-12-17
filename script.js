@@ -192,7 +192,9 @@ function applySystemSettingsToUI() {
 
 let currentTab = 'DASHBOARD', allData = [], accessToken = null, tokenExpiry = 0;
 let currentPage = 1, rowsPerPage = 100, filteredData = [];
+let selectedRows = new Set();
 let editingSheetRow = null;
+let addFormDirty = false;
 let pendingData = [];
 let pendingPayData = [];
 /** Map tên tab (tên sheet) → sheetId Google, cache nhẹ cho batchUpdate */
@@ -280,6 +282,8 @@ async function getAccessToken() {
 
 async function switchTab(tabName) {
     currentTab = tabName;
+    selectedRows.clear();
+    updateBulkDeleteButton();
     if (JOY_VALID_TABS.includes(tabName)) {
         try { sessionStorage.setItem(JOY_TAB_STORAGE_KEY, tabName); } catch (_) { /* ignore */ }
     }
@@ -700,9 +704,10 @@ function getActiveColumnConfigs(tabKey) {
 function renderHeaders() {
     const head = document.getElementById('tableHead');
     const activeCols = getActiveColumnConfigs(currentTab);
-    const ths = activeCols.map(c => `<th>${escapeHtml(c.label || c.originalName || '')}</th>`);
-    ths.push('<th>Xóa</th>');
+    const ths = ['<th class="selection-cell"><input type="checkbox" id="selectAllRows" aria-label="Chọn tất cả dòng" onchange="toggleSelectAllRows(this.checked)"></th>'];
+    ths.push(...activeCols.map(c => `<th>${escapeHtml(c.label || c.originalName || '')}</th>`));
     head.innerHTML = `<tr>${ths.join('')}</tr>`;
+    updateBulkDeleteButton();
 }
 
 function getDataSheetRow(row) {
@@ -768,6 +773,88 @@ async function deleteDataSheetRow(sheetRow1Based) {
         sheetTitlesCache = null;
         await fetchData();
         filterTable();
+    } catch (e) {
+        console.error(e);
+        showToast('Không xóa được: ' + e.message, 'error');
+    } finally {
+        document.getElementById('loading').style.display = 'none';
+    }
+}
+
+function toggleRowSelection(sheetRow, checked) {
+    const rowNum = Number(sheetRow);
+    if (checked) selectedRows.add(rowNum);
+    else selectedRows.delete(rowNum);
+    updateBulkDeleteButton();
+    syncSelectAllCheckbox();
+}
+
+function toggleSelectAllRows(checked) {
+    filteredData.forEach(row => {
+        const sheetRow = getDataSheetRow(row);
+        if (sheetRow < 2) return;
+        if (checked) selectedRows.add(sheetRow);
+        else selectedRows.delete(sheetRow);
+    });
+    renderTable();
+}
+
+function syncSelectAllCheckbox() {
+    const checkbox = document.getElementById('selectAllRows');
+    if (!checkbox || !['TK_AFF', 'DATA', 'PAY'].includes(currentTab)) return;
+    const visibleRows = filteredData.filter(row => getDataSheetRow(row) >= 2);
+    const selectedCount = visibleRows.filter(row => selectedRows.has(getDataSheetRow(row))).length;
+    checkbox.checked = visibleRows.length > 0 && selectedCount === visibleRows.length;
+    checkbox.indeterminate = selectedCount > 0 && selectedCount < visibleRows.length;
+}
+
+function updateBulkDeleteButton() {
+    const button = document.getElementById('bulkDeleteBtn');
+    if (!button) return;
+    const tableTab = ['TK_AFF', 'DATA', 'PAY'].includes(currentTab);
+    button.style.display = tableTab ? 'flex' : 'none';
+    button.disabled = selectedRows.size === 0;
+    button.innerHTML = `<i data-lucide="trash-2" style="width:16px;"></i> Xóa đã chọn${selectedRows.size ? ` (${selectedRows.size})` : ''}`;
+    if (window.lucide) lucide.createIcons({ props: { "stroke-width": 2 }, elements: [button] });
+}
+
+async function deleteSelectedRows() {
+    const rows = Array.from(selectedRows).filter(row => Number(row) >= 2).sort((a, b) => b - a);
+    if (!rows.length) {
+        showToast('Vui lòng chọn ít nhất một dòng để xóa.', 'info');
+        return;
+    }
+    if (!confirm(`Xóa ${rows.length} dòng trên Google Sheet? Thao tác không hoàn tác.`)) return;
+
+    document.getElementById('loading').style.display = 'flex';
+    document.querySelector('#loading p').innerText = `Đang xóa ${rows.length} dòng...`;
+    try {
+        const token = await getAccessToken();
+        const actualSheetTitle = await getActualSheetTitle(currentTab, token);
+        const map = await getSheetTitleToIdMap(token);
+        const sheetId = map[actualSheetTitle] ?? map[currentTab];
+        if (sheetId === undefined) throw new Error('Không tìm thấy sheet: ' + actualSheetTitle);
+
+        const requests = rows.map(rowNum => ({
+            deleteDimension: {
+                range: { sheetId, dimension: 'ROWS', startIndex: rowNum - 1, endIndex: rowNum }
+            }
+        }));
+        const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.spreadsheetId}:batchUpdate`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ requests })
+        });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error?.message || 'batchUpdate thất bại');
+        }
+        selectedRows.clear();
+        sheetTitleToIdCache = null;
+        sheetTitlesCache = null;
+        await fetchData();
+        filterTable();
+        showToast(`Đã xóa ${rows.length} dòng.`, 'success');
     } catch (e) {
         console.error(e);
         showToast('Không xóa được: ' + e.message, 'error');
@@ -944,10 +1031,12 @@ function renderTable() {
         }).join('');
 
         const sr = getDataSheetRow(row);
-        let extraCols = `<td><button type="button" class="btn-delete" onclick="deleteDataSheetRow(${sr})">Xóa</button></td>`;
+        const selectionCell = `<td class="selection-cell" onclick="event.stopPropagation()"><input type="checkbox" aria-label="Chọn dòng ${sr}" ${selectedRows.has(sr) ? 'checked' : ''} onchange="toggleRowSelection(${sr}, this.checked)"></td>`;
 
-        return `<tr style="cursor: pointer;" title="Nhấp đúp để sửa" ondblclick='handleEditRow(${sr})'>${cells}${extraCols}</tr>`;
+        return `<tr style="cursor: pointer;" title="Nhấp đúp để sửa" ondblclick='handleEditRow(${sr})'>${selectionCell}${cells}</tr>`;
     }).join('');
+    syncSelectAllCheckbox();
+    updateBulkDeleteButton();
 }
 
 function handleEditRow(sheetRow) {
@@ -1160,6 +1249,7 @@ async function processFiles(files) {
 
 function openCorrectAddModal() {
     editingSheetRow = null;
+    addFormDirty = false;
     if (currentTab === 'DATA') {
         openAddModal();
     } else if (currentTab === 'PAY') {
@@ -1167,6 +1257,50 @@ function openCorrectAddModal() {
     } else {
         openAddModalAFF();
     }
+}
+
+function canCloseAddModal() {
+    if (!addFormDirty) return true;
+    return confirm('Bạn đã thay đổi dữ liệu. Thoát mà không lưu?');
+}
+
+function adjustDate(inputId, delta) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    const base = input.value ? new Date(`${input.value}T00:00:00`) : new Date();
+    if (Number.isNaN(base.getTime())) return;
+    base.setDate(base.getDate() + Number(delta || 0));
+    const year = base.getFullYear();
+    const month = String(base.getMonth() + 1).padStart(2, '0');
+    const day = String(base.getDate()).padStart(2, '0');
+    input.value = `${year}-${month}-${day}`;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function openDatePicker(inputId) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    if (typeof input.showPicker === 'function') {
+        try { input.showPicker(); } catch (_) { /* Trình duyệt không hỗ trợ */ }
+    }
+}
+
+function initAddModalInteractions() {
+    document.addEventListener('input', event => {
+        if (event.target.closest('.compact-add-modal')) addFormDirty = true;
+    });
+    document.addEventListener('change', event => {
+        if (event.target.closest('.compact-add-modal')) addFormDirty = true;
+    });
+    document.querySelectorAll('.compact-add-modal').forEach(modal => {
+        modal.addEventListener('click', event => {
+            if (event.target !== modal) return;
+            if (modal.id === 'addModal') closeAddModal();
+            else if (modal.id === 'addModalAFF') closeAddModalAFF();
+            else closeAddModalPay();
+        });
+    });
 }
 
 function escapeHtml(str) {
@@ -1189,6 +1323,7 @@ function colIndexToA1(idx) {
 }
 
 function openAddModalAFF(editData = null) {
+    addFormDirty = false;
     document.getElementById('addModalAFF').style.display = 'flex';
     const title = document.getElementById('affModalTitle') || document.querySelector('#addModalAFF h2');
     const saveBtn = document.getElementById('affSaveBtn') || document.querySelector('#addModalAFF button[onclick="saveAddDataAFF()"]');
@@ -1215,8 +1350,10 @@ function openAddModalAFF(editData = null) {
 }
 
 function closeAddModalAFF() {
+    if (!canCloseAddModal()) return;
     document.getElementById('addModalAFF').style.display = 'none';
     editingSheetRow = null;
+    addFormDirty = false;
 }
 
 async function saveAddDataAFF() {
@@ -1260,6 +1397,7 @@ async function saveAddDataAFF() {
         }
 
         showToast(editingSheetRow ? "Cập nhật TK AFF thành công!" : "Thêm TK AFF thành công!", "success");
+        addFormDirty = false;
         closeAddModalAFF();
         await fetchData();
     } catch (err) {
@@ -1271,6 +1409,7 @@ async function saveAddDataAFF() {
 }
 
 async function openAddModal(editData = null) {
+    addFormDirty = false;
     document.getElementById('addModal').style.display = 'flex';
     const title = document.querySelector('#addModal h2');
     const saveBtn = document.querySelector('#addModal button[onclick="saveAddData()"]');
@@ -1344,8 +1483,6 @@ async function openAddModal(editData = null) {
             document.getElementById('addHhMxh').value = (Number(editData[8]) || 0).toLocaleString('vi-VN').replace(/,/g, '.');
             document.getElementById('addLuotBan').value = (Number(editData[9]) || 0).toLocaleString('vi-VN').replace(/,/g, '.');
             document.getElementById('addGmv').value = (Number(editData[10]) || 0).toLocaleString('vi-VN').replace(/,/g, '.');
-            if (document.getElementById('addGhiChuViec')) document.getElementById('addGhiChuViec').value = editData[12] || '';
-            if (document.getElementById('addGhiChuTiet')) document.getElementById('addGhiChuTiet').value = editData[13] || '';
         } else {
             title.innerText = 'Thêm Mới Dữ Liệu DATA';
             saveBtn.innerText = 'Lưu';
@@ -1358,8 +1495,6 @@ async function openAddModal(editData = null) {
             document.getElementById('addHhLive').value = '';
             document.getElementById('addHhMxh').value = '';
             document.getElementById('addGmv').value = '';
-            if (document.getElementById('addGhiChuViec')) document.getElementById('addGhiChuViec').value = '';
-            if (document.getElementById('addGhiChuTiet')) document.getElementById('addGhiChuTiet').value = '';
         }
     } catch (err) {
         console.error(err);
@@ -1368,8 +1503,10 @@ async function openAddModal(editData = null) {
 }
 
 function closeAddModal() {
+    if (!canCloseAddModal()) return;
     document.getElementById('addModal').style.display = 'none';
     editingSheetRow = null;
+    addFormDirty = false;
     clearPendingData();
 }
 
@@ -1602,6 +1739,7 @@ async function saveAddData() {
         }
 
         showToast(editingSheetRow ? "Cập nhật dữ liệu thành công!" : `Đã lưu thành công ${rowsToSave.length} dòng!`, "success");
+        addFormDirty = false;
         closeAddModal();
         await fetchData();
     } catch (err) {
@@ -1614,6 +1752,7 @@ async function saveAddData() {
 
 
 async function openAddModalPay(editData = null) {
+    addFormDirty = false;
     document.getElementById('addModalPay').style.display = 'flex';
     const selectTk = document.getElementById('payTk');
     selectTk.innerHTML = '<option value="">-- Đang tải TK... --</option>';
@@ -1661,8 +1800,10 @@ async function openAddModalPay(editData = null) {
 }
 
 function closeAddModalPay() {
+    if (!canCloseAddModal()) return;
     document.getElementById('addModalPay').style.display = 'none';
     editingSheetRow = null;
+    addFormDirty = false;
     clearPendingPayData();
 }
 
@@ -1817,6 +1958,7 @@ async function saveAddDataPay() {
         }
 
         showToast(editingSheetRow ? "Cập nhật thành công!" : `Đã lưu thành công ${rowsToSave.length} dòng!`, "success");
+        addFormDirty = false;
         closeAddModalPay();
         await fetchData();
     } catch (err) {
@@ -2324,6 +2466,7 @@ async function init() {
     applySystemSettingsToUI();
     lucide.createIcons();
     initDragAndDrop();
+    initAddModalInteractions();
 
     let saved = '';
     try { saved = sessionStorage.getItem(JOY_TAB_STORAGE_KEY) || ''; } catch (_) { }

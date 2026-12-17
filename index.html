@@ -94,6 +94,11 @@
                         style="background: #10b981; color: #fff; border:none; padding:10px 20px; border-radius:8px; font-weight:700; cursor:pointer; display:flex; align-items:center; gap:8px; white-space:nowrap;">
                         <i data-lucide="plus" style="width:18px;"></i> Thêm Mới
                     </button>
+                    <button id="bulkDeleteBtn" onclick="deleteSelectedRows()"
+                        style="background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; padding:10px 14px; border-radius:8px; font-weight:700; cursor:pointer; display:none; align-items:center; gap:6px; white-space:nowrap;"
+                        disabled>
+                        <i data-lucide="trash-2" style="width:16px;"></i> Xóa đã chọn
+                    </button>
                     <input type="file" id="fileInput" hidden multiple accept=".xlsx, .xls, .csv"
                         onchange="handleFileUpload(event)">
                 </div>
@@ -392,10 +397,11 @@
         </div>
     </div>
 
-    <div id="addModal"
+    <div id="addModal" class="compact-add-modal"
         style="display: none; position: fixed; inset: 0; background: #fff; z-index: 1000; align-items: stretch; justify-content: stretch;">
-        <div
+        <div class="compact-add-modal-content"
             style="background: white; padding: 25px; width: 100%; height: 100%; display: flex; flex-direction: column; overflow-y: auto;">
+            <button type="button" class="modal-close-btn" onclick="closeAddModal()" aria-label="Đóng">×</button>
             <h2
                 style="margin-bottom: 25px; color: var(--primary); font-size: 1.5rem; border-bottom: 2px solid #f1f5f9; padding-bottom: 15px;">
                 Thêm Mới Dữ Liệu DATA</h2>
@@ -404,7 +410,11 @@
                     <label
                         style="font-size: 0.85rem; font-weight: 600; color: #475569; display:block; margin-bottom: 5px;">Ngày
                         *</label>
-                    <input type="date" id="addNgay" class="search-input" style="width: 100%;">
+                    <div class="date-stepper">
+                        <button type="button" class="date-step-btn" onclick="adjustDate('addNgay', -1)" aria-label="Ngày trước">−</button>
+                        <input type="date" id="addNgay" class="search-input date-step-input" onclick="openDatePicker('addNgay')" title="Bấm để chọn ngày">
+                        <button type="button" class="date-step-btn" onclick="adjustDate('addNgay', 1)" aria-label="Ngày sau">+</button>
+                    </div>
                 </div>
                 <div>
                     <label
@@ -475,22 +485,6 @@
                             oninput="formatInput(this); calculateTotalHoaHong()">
                     </div>
                 </div>
-                <div style="display: flex; gap: 10px;">
-                    <div style="flex: 1;">
-                        <label
-                            style="font-size: 0.85rem; font-weight: 600; color: #475569; display:block; margin-bottom: 5px;">Ghi
-                            chú công việc</label>
-                        <input type="text" id="addGhiChuViec" class="search-input" style="width: 100%;"
-                            placeholder="Nhập ghi chú công việc...">
-                    </div>
-                    <div style="flex: 1;">
-                        <label
-                            style="font-size: 0.85rem; font-weight: 600; color: #475569; display:block; margin-bottom: 5px;">Ghi
-                            chú chi tiết</label>
-                        <input type="text" id="addGhiChuTiet" class="search-input" style="width: 100%;"
-                            placeholder="Nhập ghi chú chi tiết...">
-                    </div>
-                </div>
                 <div id="addDataExtraFieldsContainer"></div>
             </div>
 
@@ -524,9 +518,10 @@
     </div>
     </div>
 
-    <div id="addModalAFF"
+    <div id="addModalAFF" class="compact-add-modal"
         style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 1000; align-items: center; justify-content: center;">
-        <div style="background: white; padding: 25px; border-radius: 12px; width: 650px; max-width: 92%; max-height: 90vh; display: flex; flex-direction: column; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.2);">
+        <div class="compact-add-modal-content" style="background: white; padding: 25px; border-radius: 12px; width: 650px; max-width: 92%; max-height: 90vh; display: flex; flex-direction: column; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.2);">
+            <button type="button" class="modal-close-btn" onclick="closeAddModalAFF()" aria-label="Đóng">×</button>
             <h2 id="affModalTitle" style="margin-bottom: 20px; color: var(--primary); font-size: 1.3rem; border-bottom: 2px solid #f1f5f9; padding-bottom: 12px; flex-shrink: 0;">Thêm Mới TK AFF</h2>
             <div id="addAFFFormContainer" style="overflow-y: auto; padding-right: 6px; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 15px; flex: 1;">
                 <!-- Dynamically generated fields for each column header -->
@@ -541,10 +536,11 @@
     </div>
 
     <!-- Modal Thêm Mới PAY -->
-    <div id="addModalPay"
+    <div id="addModalPay" class="compact-add-modal"
         style="display: none; position: fixed; inset: 0; background: #fff; z-index: 1000; align-items: stretch; justify-content: stretch;">
-        <div
+        <div class="compact-add-modal-content"
             style="background: white; padding: 25px; width: 100%; height: 100%; display: flex; flex-direction: column; overflow-y: auto;">
+            <button type="button" class="modal-close-btn" onclick="closeAddModalPay()" aria-label="Đóng">×</button>
             <h2 id="payModalTitle"
                 style="margin-bottom: 25px; color: var(--primary); font-size: 1.5rem; border-bottom: 2px solid #f1f5f9; padding-bottom: 15px;">
                 Thêm Mới PAY</h2>
@@ -553,7 +549,11 @@
                     <label
                         style="font-size: 0.85rem; font-weight: 600; color: #475569; display:block; margin-bottom: 5px;">Ngày
                         *</label>
-                    <input type="date" id="payNgay" class="search-input" style="width: 100%;">
+                    <div class="date-stepper">
+                        <button type="button" class="date-step-btn" onclick="adjustDate('payNgay', -1)" aria-label="Ngày trước">−</button>
+                        <input type="date" id="payNgay" class="search-input date-step-input" onclick="openDatePicker('payNgay')" title="Bấm để chọn ngày">
+                        <button type="button" class="date-step-btn" onclick="adjustDate('payNgay', 1)" aria-label="Ngày sau">+</button>
+                    </div>
                 </div>
                 <div>
                     <label
